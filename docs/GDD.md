@@ -200,7 +200,11 @@ Each body zone tracks localized injury alongside overall vitality:
 ### 9.4 Combat Feel, Grab Escape & Starter Moveset
 
 - **Archetype-Unique Movesets:** Core `B` (Physical) and `X` (Special) kits vary widely per fighter (classic 3-hit combos, kick-dominant styles, spell tags/cards, etc.), anchored by 4 foundational archetypes.
-- **Kinetic Crunch (No Arcade Hitstop):** Weighty impacts use **floating crystal shard jolt/recoil** (joints briefly rattle outward `2–3cm`), subtle limb follow-through resistance, micro-camera thump, and soft 3D attack magnetism (prototype-tuned).
+- **Universal Physical Impact (3-Tier Hybrid Ragdoll — No Arcade Hitstop):** Designed to work across all model types (crystals, plush/teddy bears, and organic creatures) without hit-sparks or freeze-frames:
+  1. **Light/Medium Hits (Spring-Bone Flinch):** Applies damped angular spring impulses directly to the struck bone chain while preserving crisp kinematic control.
+  2. **Heavy Launches (`TUMBLE` — Active Ragdoll):** Enables Rapier joint physics across the 7 anatomy zones with soft spring motors so limbs flail and fold realistically against walls and furniture.
+  3. **Guard Break / KO (Full Limp Ragdoll):** Cuts joint motor stiffness to `0` for genuine physical collapse.
+  4. **Diegetic Injury & Material Cues:** Localized limb damage reduces joint stiffness on that limb (causing damaged arms/legs to visibly droop or buckle), paired with material-appropriate micro-debris (fluff, dust, sweat) and soft 3D attack magnetism.
 - **Active Grab Escape (`HOLDING_CHAR`):** Hold duration scales with the victim's Meta Meter. The held player actively shaves time off the hold by struggling (stick wiggles, attempting attacks)—with struggle efficiency scaled by the health of the specific limb used.
 - **Starter Biped `X` Special — Close-Range Energy Blast:** A short-range concussive blast (~1–2 ft optimal range). Deals heavier damage/force than standard `B` strikes point-blank, with steep damage falloff over distance.
 
