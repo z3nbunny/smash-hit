@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { ENGINE_CONFIG } from '../config/constants';
+import { CAMERA_CONFIG, ENGINE_CONFIG } from '../config/constants';
+import { CameraRig } from './CameraRig';
 import { Entity } from '../entities/Entity';
 import { GreyboxProp } from '../entities/GreyboxProp';
 import { GreyboxApartment } from '../stage/GreyboxApartment';
@@ -10,12 +11,13 @@ export class GameEngine {
   private static rapierInitPromise: Promise<void> | null = null;
 
   private scene: THREE.Scene | null = null;
-  private camera: THREE.PerspectiveCamera | null = null;
+  private cameraRig: CameraRig | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
   private world: RAPIER.World | null = null;
   private apartment: GreyboxApartment | null = null;
 
   private readonly entities = new Map<string, Entity>();
+  private readonly trackedPositions: THREE.Vector3[] = [];
 
   private rafId: number | null = null;
   private lastTime = 0;
@@ -23,6 +25,10 @@ export class GameEngine {
   private tickCount = 0;
   private sessionId = 0;
   private isRunning = false;
+
+  // Temporary verification controls until InputManager (#27) & Fighter (#28)
+  private debugYawBias = 0;
+  private readonly heldDebugKeys = new Set<string>();
 
   private constructor() {}
 
@@ -34,7 +40,6 @@ export class GameEngine {
   }
 
   public async init(canvas: HTMLCanvasElement): Promise<void> {
-    // Clean up any previous mount (handles React StrictMode cleanly)
     this.dispose();
     const currentSession = ++this.sessionId;
 
@@ -43,7 +48,6 @@ export class GameEngine {
     }
     await GameEngine.rapierInitPromise;
 
-    // Abort if dispose() was called while WASM was initializing
     if (currentSession !== this.sessionId) {
       return;
     }
@@ -53,13 +57,10 @@ export class GameEngine {
     scene.background = new THREE.Color(0x0b0b10);
     this.scene = scene;
 
-    // 2. Temporary 3/4 Framing Camera (replaced by CameraRig in Issue #26)
+    // 2. Constrained Pivot CameraRig
     const width = canvas.clientWidth || window.innerWidth;
     const height = canvas.clientHeight || window.innerHeight;
-    const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 100);
-    camera.position.set(0, 5.4, 8.8);
-    camera.lookAt(0, 1.1, -0.5);
-    this.camera = camera;
+    this.cameraRig = new CameraRig(width / height);
 
     // 3. Renderer
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -69,7 +70,7 @@ export class GameEngine {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer = renderer;
 
-    // 4. Lighting (warm interior overhead bulb + subtle ambient fill)
+    // 4. Lighting
     const hemiLight = new THREE.HemisphereLight(0xf5efe6, 0x2a2730, 0.65);
     scene.add(hemiLight);
 
@@ -94,15 +95,21 @@ export class GameEngine {
     this.apartment = new GreyboxApartment(scene, world);
     this.spawnGreyboxTestProps(scene, world);
 
-    // 7. Start 60Hz Fixed-Timestep Loop
+    // 7. Listeners & 60Hz Loop
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleDebugKeyDown);
+    window.addEventListener('keyup', this.handleDebugKeyUp);
+
     this.lastTime = performance.now();
     this.accumulator = 0;
     this.tickCount = 0;
+    this.debugYawBias = 0;
     this.isRunning = true;
     this.rafId = requestAnimationFrame(this.loop);
 
-    console.info(`[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz fixed timestep).`);
+    console.info(
+      `[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz). Debug keys: Q/E pivot camera, Space toss blocks.`
+    );
   }
 
   public addEntity(entity: Entity): void {
@@ -117,7 +124,7 @@ export class GameEngine {
     const dropA = new GreyboxProp(scene, world, {
       id: 'test_prop_1',
       size: [0.7, 0.7, 0.7],
-      position: [-0.8, 3.2, 0],
+      position: [-2.4, 3.2, -1.2],
       color: 0x4c8bf5,
       restitution: 0.45,
     });
@@ -127,9 +134,9 @@ export class GameEngine {
     const dropB = new GreyboxProp(scene, world, {
       id: 'test_prop_2',
       size: [0.55, 0.9, 0.55],
-      position: [0.9, 2.4, -0.6],
+      position: [2.4, 2.4, 1.4],
       color: 0xe05252,
-      restitution: 0.3,
+      restitution: 0.35,
     });
     dropB.rigidBody.setLinvel({ x: -2.2, y: 0, z: 0.5 }, true);
     this.addEntity(dropB);
@@ -152,11 +159,21 @@ export class GameEngine {
     }
 
     const alpha = this.accumulator / ENGINE_CONFIG.FIXED_DT;
-    this.render(alpha);
+    this.render(alpha, frameTime);
   };
 
   private fixedUpdate(dt: number): void {
     if (!this.world) return;
+
+    // Temporary debug camera pivot testing (Q / E)
+    const maxYawRad = THREE.MathUtils.degToRad(CAMERA_CONFIG.MAX_YAW_DEG);
+    const pivotSpeed = 1.4;
+    if (this.heldDebugKeys.has('KeyQ')) {
+      this.debugYawBias = Math.max(this.debugYawBias - pivotSpeed * dt, -maxYawRad);
+    }
+    if (this.heldDebugKeys.has('KeyE')) {
+      this.debugYawBias = Math.min(this.debugYawBias + pivotSpeed * dt, maxYawRad);
+    }
 
     for (const entity of this.entities.values()) {
       entity.capturePreviousTransform();
@@ -165,29 +182,55 @@ export class GameEngine {
 
     this.world.step();
     this.tickCount += 1;
-
-    if (this.tickCount === ENGINE_CONFIG.TICK_RATE) {
-      console.info('[GameEngine] Verified 60 physics ticks completed cleanly.');
-    }
   }
 
-  private render(alpha: number): void {
-    if (!this.renderer || !this.scene || !this.camera) return;
+  private render(alpha: number, renderDt: number): void {
+    if (!this.renderer || !this.scene || !this.cameraRig || !this.apartment) return;
 
+    this.trackedPositions.length = 0;
     for (const entity of this.entities.values()) {
       entity.syncVisual(alpha);
+      this.trackedPositions.push(entity.mesh.position);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.cameraRig.update(
+      renderDt,
+      this.trackedPositions,
+      this.apartment.getOccludableMeshes(),
+      this.debugYawBias
+    );
+
+    this.renderer.render(this.scene, this.cameraRig.camera);
   }
 
   private handleResize = (): void => {
-    if (!this.renderer || !this.camera) return;
+    if (!this.renderer || !this.cameraRig) return;
     const width = window.innerWidth;
     const height = window.innerHeight;
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    this.cameraRig.resize(width, height);
     this.renderer.setSize(width, height, false);
+  };
+
+  private handleDebugKeyDown = (event: KeyboardEvent): void => {
+    this.heldDebugKeys.add(event.code);
+
+    if (event.code === 'Space') {
+      // Toss test blocks to verify live bounding-box framing & occlusion fading
+      for (const entity of this.entities.values()) {
+        entity.rigidBody.setLinvel(
+          {
+            x: (Math.random() - 0.5) * 14,
+            y: 6 + Math.random() * 6,
+            z: (Math.random() - 0.5) * 12,
+          },
+          true
+        );
+      }
+    }
+  };
+
+  private handleDebugKeyUp = (event: KeyboardEvent): void => {
+    this.heldDebugKeys.delete(event.code);
   };
 
   public dispose(): void {
@@ -200,6 +243,9 @@ export class GameEngine {
     }
 
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleDebugKeyDown);
+    window.removeEventListener('keyup', this.handleDebugKeyUp);
+    this.heldDebugKeys.clear();
 
     if (this.scene && this.world) {
       for (const entity of this.entities.values()) {
@@ -224,6 +270,6 @@ export class GameEngine {
     }
 
     this.scene = null;
-    this.camera = null;
+    this.cameraRig = null;
   }
 }

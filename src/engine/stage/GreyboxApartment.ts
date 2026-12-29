@@ -6,12 +6,13 @@ interface StaticSurface {
   size: [number, number, number];
   position: [number, number, number];
   color: number;
-  cutawayPreview?: boolean;
+  occludable: boolean;
 }
 
 export class GreyboxApartment {
   private readonly root = new THREE.Group();
   private readonly bodies: RAPIER.RigidBody[] = [];
+  private readonly occludableMeshes: THREE.Mesh[] = [];
 
   constructor(scene: THREE.Scene, world: RAPIER.World) {
     this.root.name = 'greybox_windowless_apartment';
@@ -22,20 +23,21 @@ export class GreyboxApartment {
     const thickness = 0.3;
 
     const surfaces: StaticSurface[] = [
-      // Floor
+      // Floor (never fades out)
       {
         name: 'tile_floor_base',
         size: [roomW, thickness, roomD],
         position: [0, -thickness / 2, 0],
         color: 0x6e5b4b,
+        occludable: false,
       },
-      // Ceiling (translucent preview until Issue #26 CameraRig handles dynamic fading)
+      // Ceiling (full solid mesh; fades dynamically when blocking camera)
       {
         name: 'tile_ceiling_base',
         size: [roomW, thickness, roomD],
         position: [0, roomH + thickness / 2, 0],
-        color: 0x2c2c34,
-        cutawayPreview: true,
+        color: 0x3b3942,
+        occludable: true,
       },
       // Back wall (North)
       {
@@ -43,6 +45,7 @@ export class GreyboxApartment {
         size: [roomW, roomH, thickness],
         position: [0, roomH / 2, -roomD / 2 - thickness / 2],
         color: 0x9b9589,
+        occludable: true,
       },
       // Left wall (West)
       {
@@ -50,6 +53,7 @@ export class GreyboxApartment {
         size: [thickness, roomH, roomD],
         position: [-roomW / 2 - thickness / 2, roomH / 2, 0],
         color: 0x8a8478,
+        occludable: true,
       },
       // Right wall (East)
       {
@@ -57,14 +61,15 @@ export class GreyboxApartment {
         size: [thickness, roomH, roomD],
         position: [roomW / 2 + thickness / 2, roomH / 2, 0],
         color: 0x8a8478,
+        occludable: true,
       },
-      // Front wall (South - physical collider active, translucent preview)
+      // Front wall (South - full solid mesh; fades dynamically when blocking camera)
       {
         name: 'tile_wall_south',
         size: [roomW, roomH, thickness],
         position: [0, roomH / 2, roomD / 2 + thickness / 2],
         color: 0x8a8478,
-        cutawayPreview: true,
+        occludable: true,
       },
     ];
 
@@ -95,6 +100,10 @@ export class GreyboxApartment {
     scene.add(this.root);
   }
 
+  public getOccludableMeshes(): THREE.Mesh[] {
+    return this.occludableMeshes;
+  }
+
   private createStaticSurface(world: RAPIER.World, surface: StaticSurface): void {
     const [w, h, d] = surface.size;
     const [x, y, z] = surface.position;
@@ -104,16 +113,17 @@ export class GreyboxApartment {
       color: surface.color,
       flatShading: true,
       roughness: 0.85,
-      transparent: Boolean(surface.cutawayPreview),
-      opacity: surface.cutawayPreview ? 0.06 : 1.0,
-      depthWrite: !surface.cutawayPreview,
     });
 
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = surface.name;
     mesh.position.set(x, y, z);
-    mesh.receiveShadow = !surface.cutawayPreview;
+    mesh.receiveShadow = true;
     this.root.add(mesh);
+
+    if (surface.occludable) {
+      this.occludableMeshes.push(mesh);
+    }
 
     const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(x, y, z);
     const rigidBody = world.createRigidBody(bodyDesc);
@@ -125,6 +135,7 @@ export class GreyboxApartment {
 
   public dispose(scene: THREE.Scene, world: RAPIER.World): void {
     scene.remove(this.root);
+    this.occludableMeshes.length = 0;
 
     this.root.traverse((child) => {
       if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
