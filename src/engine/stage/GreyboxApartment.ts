@@ -1,0 +1,147 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+
+interface StaticSurface {
+  name: string;
+  size: [number, number, number];
+  position: [number, number, number];
+  color: number;
+  cutawayPreview?: boolean;
+}
+
+export class GreyboxApartment {
+  private readonly root = new THREE.Group();
+  private readonly bodies: RAPIER.RigidBody[] = [];
+
+  constructor(scene: THREE.Scene, world: RAPIER.World) {
+    this.root.name = 'greybox_windowless_apartment';
+
+    const roomW = 10;
+    const roomH = 4.2;
+    const roomD = 8;
+    const thickness = 0.3;
+
+    const surfaces: StaticSurface[] = [
+      // Floor
+      {
+        name: 'tile_floor_base',
+        size: [roomW, thickness, roomD],
+        position: [0, -thickness / 2, 0],
+        color: 0x6e5b4b,
+      },
+      // Ceiling (translucent preview until Issue #26 CameraRig handles dynamic fading)
+      {
+        name: 'tile_ceiling_base',
+        size: [roomW, thickness, roomD],
+        position: [0, roomH + thickness / 2, 0],
+        color: 0x2c2c34,
+        cutawayPreview: true,
+      },
+      // Back wall (North)
+      {
+        name: 'tile_wall_north',
+        size: [roomW, roomH, thickness],
+        position: [0, roomH / 2, -roomD / 2 - thickness / 2],
+        color: 0x9b9589,
+      },
+      // Left wall (West)
+      {
+        name: 'tile_wall_west',
+        size: [thickness, roomH, roomD],
+        position: [-roomW / 2 - thickness / 2, roomH / 2, 0],
+        color: 0x8a8478,
+      },
+      // Right wall (East)
+      {
+        name: 'tile_wall_east',
+        size: [thickness, roomH, roomD],
+        position: [roomW / 2 + thickness / 2, roomH / 2, 0],
+        color: 0x8a8478,
+      },
+      // Front wall (South - physical collider active, translucent preview)
+      {
+        name: 'tile_wall_south',
+        size: [roomW, roomH, thickness],
+        position: [0, roomH / 2, roomD / 2 + thickness / 2],
+        color: 0x8a8478,
+        cutawayPreview: true,
+      },
+    ];
+
+    for (const surface of surfaces) {
+      this.createStaticSurface(world, surface);
+    }
+
+    // Visual marker for the single apartment exit door on the North wall
+    const doorMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 2.25, 0.08),
+      new THREE.MeshStandardMaterial({
+        color: 0x4a3425,
+        flatShading: true,
+        roughness: 0.75,
+      })
+    );
+    doorMesh.name = 'tile_door_marker';
+    doorMesh.position.set(-2.2, 1.125, -roomD / 2 + 0.04);
+    doorMesh.receiveShadow = true;
+    this.root.add(doorMesh);
+
+    // Subtle floor grid lines to make 3D depth & spacing easy to read during prototyping
+    const grid = new THREE.GridHelper(roomW, 10, 0x2b241e, 0x4a3d33);
+    grid.position.y = 0.005;
+    grid.scale.set(1, 1, roomD / roomW);
+    this.root.add(grid);
+
+    scene.add(this.root);
+  }
+
+  private createStaticSurface(world: RAPIER.World, surface: StaticSurface): void {
+    const [w, h, d] = surface.size;
+    const [x, y, z] = surface.position;
+
+    const geometry = new THREE.BoxGeometry(w, h, d);
+    const material = new THREE.MeshStandardMaterial({
+      color: surface.color,
+      flatShading: true,
+      roughness: 0.85,
+      transparent: Boolean(surface.cutawayPreview),
+      opacity: surface.cutawayPreview ? 0.06 : 1.0,
+      depthWrite: !surface.cutawayPreview,
+    });
+
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = surface.name;
+    mesh.position.set(x, y, z);
+    mesh.receiveShadow = !surface.cutawayPreview;
+    this.root.add(mesh);
+
+    const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(x, y, z);
+    const rigidBody = world.createRigidBody(bodyDesc);
+    const colliderDesc = RAPIER.ColliderDesc.cuboid(w / 2, h / 2, d / 2).setFriction(0.8);
+    world.createCollider(colliderDesc, rigidBody);
+
+    this.bodies.push(rigidBody);
+  }
+
+  public dispose(scene: THREE.Scene, world: RAPIER.World): void {
+    scene.remove(this.root);
+
+    this.root.traverse((child) => {
+      if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+        child.geometry.dispose();
+        if (Array.isArray(child.material)) {
+          child.material.forEach((mat) => mat.dispose());
+        } else {
+          child.material.dispose();
+        }
+      }
+    });
+
+    for (const body of this.bodies) {
+      if (world.bodies.contains(body.handle)) {
+        world.removeRigidBody(body);
+      }
+    }
+    this.bodies.length = 0;
+  }
+}
