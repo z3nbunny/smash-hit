@@ -1,0 +1,229 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { ENGINE_CONFIG } from '../config/constants';
+import { Entity } from '../entities/Entity';
+import { GreyboxProp } from '../entities/GreyboxProp';
+import { GreyboxApartment } from '../stage/GreyboxApartment';
+
+export class GameEngine {
+  private static instance: GameEngine | null = null;
+  private static rapierInitPromise: Promise<void> | null = null;
+
+  private scene: THREE.Scene | null = null;
+  private camera: THREE.PerspectiveCamera | null = null;
+  private renderer: THREE.WebGLRenderer | null = null;
+  private world: RAPIER.World | null = null;
+  private apartment: GreyboxApartment | null = null;
+
+  private readonly entities = new Map<string, Entity>();
+
+  private rafId: number | null = null;
+  private lastTime = 0;
+  private accumulator = 0;
+  private tickCount = 0;
+  private sessionId = 0;
+  private isRunning = false;
+
+  private constructor() {}
+
+  public static getInstance(): GameEngine {
+    if (!GameEngine.instance) {
+      GameEngine.instance = new GameEngine();
+    }
+    return GameEngine.instance;
+  }
+
+  public async init(canvas: HTMLCanvasElement): Promise<void> {
+    // Clean up any previous mount (handles React StrictMode cleanly)
+    this.dispose();
+    const currentSession = ++this.sessionId;
+
+    if (!GameEngine.rapierInitPromise) {
+      GameEngine.rapierInitPromise = RAPIER.init();
+    }
+    await GameEngine.rapierInitPromise;
+
+    // Abort if dispose() was called while WASM was initializing
+    if (currentSession !== this.sessionId) {
+      return;
+    }
+
+    // 1. Three.js Scene & Void Background
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0b10);
+    this.scene = scene;
+
+    // 2. Temporary 3/4 Framing Camera (replaced by CameraRig in Issue #26)
+    const width = canvas.clientWidth || window.innerWidth;
+    const height = canvas.clientHeight || window.innerHeight;
+    const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 100);
+    camera.position.set(0, 5.4, 8.8);
+    camera.lookAt(0, 1.1, -0.5);
+    this.camera = camera;
+
+    // 3. Renderer
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(width, height, false);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer = renderer;
+
+    // 4. Lighting (warm interior overhead bulb + subtle ambient fill)
+    const hemiLight = new THREE.HemisphereLight(0xf5efe6, 0x2a2730, 0.65);
+    scene.add(hemiLight);
+
+    const overheadLight = new THREE.DirectionalLight(0xfff1dc, 1.4);
+    overheadLight.position.set(2.5, 7, 3.5);
+    overheadLight.castShadow = true;
+    overheadLight.shadow.mapSize.set(1024, 1024);
+    overheadLight.shadow.camera.near = 1;
+    overheadLight.shadow.camera.far = 20;
+    overheadLight.shadow.camera.left = -7;
+    overheadLight.shadow.camera.right = 7;
+    overheadLight.shadow.camera.top = 7;
+    overheadLight.shadow.camera.bottom = -7;
+    scene.add(overheadLight);
+
+    // 5. Rapier3D Physics World
+    const world = new RAPIER.World({ x: 0, y: ENGINE_CONFIG.GRAVITY, z: 0 });
+    world.timestep = ENGINE_CONFIG.FIXED_DT;
+    this.world = world;
+
+    // 6. Greybox Windowless Apartment & Physics Verification Props
+    this.apartment = new GreyboxApartment(scene, world);
+    this.spawnGreyboxTestProps(scene, world);
+
+    // 7. Start 60Hz Fixed-Timestep Loop
+    window.addEventListener('resize', this.handleResize);
+    this.lastTime = performance.now();
+    this.accumulator = 0;
+    this.tickCount = 0;
+    this.isRunning = true;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    console.info(`[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz fixed timestep).`);
+  }
+
+  public addEntity(entity: Entity): void {
+    this.entities.set(entity.id, entity);
+  }
+
+  public getTickCount(): number {
+    return this.tickCount;
+  }
+
+  private spawnGreyboxTestProps(scene: THREE.Scene, world: RAPIER.World): void {
+    const dropA = new GreyboxProp(scene, world, {
+      id: 'test_prop_1',
+      size: [0.7, 0.7, 0.7],
+      position: [-0.8, 3.2, 0],
+      color: 0x4c8bf5,
+      restitution: 0.45,
+    });
+    dropA.rigidBody.setAngvel({ x: 2.5, y: 1.2, z: -1.8 }, true);
+    this.addEntity(dropA);
+
+    const dropB = new GreyboxProp(scene, world, {
+      id: 'test_prop_2',
+      size: [0.55, 0.9, 0.55],
+      position: [0.9, 2.4, -0.6],
+      color: 0xe05252,
+      restitution: 0.3,
+    });
+    dropB.rigidBody.setLinvel({ x: -2.2, y: 0, z: 0.5 }, true);
+    this.addEntity(dropB);
+  }
+
+  private loop = (now: number): void => {
+    if (!this.isRunning) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const frameTime = Math.min(
+      (now - this.lastTime) / 1000,
+      ENGINE_CONFIG.MAX_FRAME_TIME
+    );
+    this.lastTime = now;
+    this.accumulator += frameTime;
+
+    while (this.accumulator >= ENGINE_CONFIG.FIXED_DT) {
+      this.fixedUpdate(ENGINE_CONFIG.FIXED_DT);
+      this.accumulator -= ENGINE_CONFIG.FIXED_DT;
+    }
+
+    const alpha = this.accumulator / ENGINE_CONFIG.FIXED_DT;
+    this.render(alpha);
+  };
+
+  private fixedUpdate(dt: number): void {
+    if (!this.world) return;
+
+    for (const entity of this.entities.values()) {
+      entity.capturePreviousTransform();
+      entity.fixedUpdate(dt);
+    }
+
+    this.world.step();
+    this.tickCount += 1;
+
+    if (this.tickCount === ENGINE_CONFIG.TICK_RATE) {
+      console.info('[GameEngine] Verified 60 physics ticks completed cleanly.');
+    }
+  }
+
+  private render(alpha: number): void {
+    if (!this.renderer || !this.scene || !this.camera) return;
+
+    for (const entity of this.entities.values()) {
+      entity.syncVisual(alpha);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private handleResize = (): void => {
+    if (!this.renderer || !this.camera) return;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height, false);
+  };
+
+  public dispose(): void {
+    this.sessionId += 1;
+    this.isRunning = false;
+
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+
+    window.removeEventListener('resize', this.handleResize);
+
+    if (this.scene && this.world) {
+      for (const entity of this.entities.values()) {
+        entity.dispose(this.scene, this.world);
+      }
+      this.entities.clear();
+
+      if (this.apartment) {
+        this.apartment.dispose(this.scene, this.world);
+        this.apartment = null;
+      }
+    }
+
+    if (this.world) {
+      this.world.free();
+      this.world = null;
+    }
+
+    if (this.renderer) {
+      this.renderer.dispose();
+      this.renderer = null;
+    }
+
+    this.scene = null;
+    this.camera = null;
+  }
+}
