@@ -54,3 +54,16 @@ export const TILE_TIERS = {
 } as const;
 
 export type TileTier = keyof typeof TILE_TIERS;
+
+export const CAMERA_CONFIG = {
+  FOV: 48,
+  MAX_YAW_DEG: 30,
+  PITCH_DEG: 28,
+  MIN_DISTANCE: 6.5,
+  MAX_DISTANCE: 14.5,
+  FRAME_PADDING: 2.2,
+  SMOOTH_SPEED: 6.0,
+  YAW_FROM_X_FACTOR: 0.08,
+  OCCLUSION_FADE_OPACITY: 0.07,
+  OCCLUSION_FADE_SPEED: 11.0,
+} as const;
