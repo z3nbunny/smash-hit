@@ -18,12 +18,15 @@ interface GameStoreState {
   screen: AppScreen;
   matchConfig: MatchConfig;
   tuningDeckOpen: boolean;
+  /** Controller slot (0–3) currently steering the Tuning Deck, or null if mouse-only/closed. */
+  deckOwnerSlot: number | null;
   simulationFrozen: boolean;
   setScreen: (screen: AppScreen) => void;
   updateMatchConfig: (partial: Partial<MatchConfig>) => void;
-  toggleTuningDeck: () => void;
-  setTuningDeckOpen: (open: boolean) => void;
+  toggleTuningDeckForSlot: (slot: number | null) => void;
+  closeTuningDeck: () => void;
   setSimulationFrozen: (frozen: boolean) => void;
+  toggleSimulationFrozen: () => void;
 }
 
 export const useGameStore = create<GameStoreState>((set) => ({
@@ -34,14 +37,24 @@ export const useGameStore = create<GameStoreState>((set) => ({
     placementMode: 'mixed',
   },
   tuningDeckOpen: false,
+  deckOwnerSlot: null,
   simulationFrozen: false,
   setScreen: (screen) => set({ screen }),
   updateMatchConfig: (partial) =>
     set((state) => ({
       matchConfig: { ...state.matchConfig, ...partial },
     })),
-  toggleTuningDeck: () =>
-    set((state) => ({ tuningDeckOpen: !state.tuningDeckOpen })),
-  setTuningDeckOpen: (open) => set({ tuningDeckOpen: open }),
+  toggleTuningDeckForSlot: (slot) =>
+    set((state) => {
+      // Closing if already open (and triggered by the same slot, or mouse click)
+      if (state.tuningDeckOpen && (slot === null || state.deckOwnerSlot === slot || state.deckOwnerSlot === null)) {
+        return { tuningDeckOpen: false, deckOwnerSlot: null };
+      }
+      // Open (or transfer controller focus if another player explicitly presses Select)
+      return { tuningDeckOpen: true, deckOwnerSlot: slot };
+    }),
+  closeTuningDeck: () => set({ tuningDeckOpen: false, deckOwnerSlot: null }),
   setSimulationFrozen: (frozen) => set({ simulationFrozen: frozen }),
+  toggleSimulationFrozen: () =>
+    set((state) => ({ simulationFrozen: !state.simulationFrozen })),
 }));

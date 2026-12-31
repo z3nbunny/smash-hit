@@ -10,16 +10,24 @@ export type ActionButton =
   | 'lt'
   | 'rt'
   | 'select'
-  | 'start';
+  | 'start'
+  | 'dpadUp'
+  | 'dpadDown'
+  | 'dpadLeft'
+  | 'dpadRight';
 
 export type InputSource = 'gamepad' | 'keyboard' | 'none';
 
 export interface ButtonState {
+  /** True on every 60Hz tick the button is physically held down. */
   isHeld: boolean;
+  /** True only on the single 60Hz tick the button transitions up -> down. */
   justPressed: boolean;
+  /** True only on the single 60Hz tick the button transitions down -> up. */
   justReleased: boolean;
+  /** Consecutive 60Hz ticks the button has been held (0 when released). */
   heldFrames: number;
-  /** Exact frame count held on the tick this button is released (for short-hop / tap-throw checks). */
+  /** Exact held duration recorded on the tick of release (short-hop / tap-throw checks). */
   lastHeldFrames: number;
 }
 
@@ -27,9 +35,9 @@ export interface PlayerInputState {
   readonly slot: number;
   connected: boolean;
   source: InputSource;
-  /** Horizontal left/right (-1 to +1, mapped to World X). */
+  /** Rescaled horizontal stick axis (-1 west to +1 east, World X). */
   moveX: number;
-  /** Forward/back (-1 north to +1 south, mapped to World Z). */
+  /** Rescaled depth stick axis (-1 north to +1 south, World Z). */
   moveZ: number;
   readonly buttons: Record<ActionButton, ButtonState>;
 }
@@ -45,9 +53,13 @@ const ALL_BUTTONS: readonly ActionButton[] = [
   'rt',
   'select',
   'start',
+  'dpadUp',
+  'dpadDown',
+  'dpadLeft',
+  'dpadRight',
 ];
 
-/** W3C Standard Gamepad ("Xbox") button indices */
+/** W3C Standard Gamepad ("Xbox") button indices. */
 const STANDARD_GAMEPAD_MAP: Record<ActionButton, number> = {
   a: 0,
   b: 1,
@@ -59,20 +71,28 @@ const STANDARD_GAMEPAD_MAP: Record<ActionButton, number> = {
   rt: 7,
   select: 8,
   start: 9,
+  dpadUp: 12,
+  dpadDown: 13,
+  dpadLeft: 14,
+  dpadRight: 15,
 };
 
-/** Keyboard fallback bindings mapped to Player Slot 0 */
+/** Keyboard fallback bindings mapped to Player Slot 0. */
 const KEYBOARD_BUTTON_MAP: Record<ActionButton, readonly string[]> = {
   a: ['Space'],
   b: ['KeyJ'],
   x: ['KeyK'],
   y: ['KeyL'],
-  lb: ['KeyU'],
-  rb: ['KeyO'],
+  lb: ['KeyU', 'BracketLeft'],
+  rb: ['KeyO', 'BracketRight'],
   lt: ['ShiftLeft', 'KeyI'],
   rt: ['ShiftRight'],
   select: ['Tab'],
-  start: ['Enter'],
+  start: ['Escape', 'KeyP'],
+  dpadUp: ['ArrowUp'],
+  dpadDown: ['ArrowDown'],
+  dpadLeft: ['ArrowLeft'],
+  dpadRight: ['ArrowRight'],
 };
 
 const PREVENT_DEFAULT_KEYS = new Set<string>([
@@ -91,6 +111,10 @@ function isTextInputFocused(): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
 }
 
+/**
+ * Deterministic 60Hz input poller supporting up to 4 HTML5 Standard Gamepads
+ * plus a Slot 0 keyboard fallback for single-machine testing.
+ */
 export class InputManager {
   private readonly slots: PlayerInputState[] = [];
   private readonly heldKeys = new Set<string>();
@@ -109,7 +133,7 @@ export class InputManager {
   }
 
   /**
-   * Call once at the start of every 60Hz fixedUpdate() tick.
+   * Samples all connected gamepads and keyboard state once per 60Hz engine tick.
    */
   public poll(): void {
     const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];

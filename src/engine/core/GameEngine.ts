@@ -3,18 +3,29 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { CAMERA_CONFIG, ENGINE_CONFIG } from '../config/constants';
 import { TuningManager, type TuningConfig } from '../config/TuningManager';
 import { CameraRig } from './CameraRig';
+import { DeckNavigator, type DeckNavCommand } from './DeckNavigator';
 import { InputManager } from './InputManager';
 import { Entity } from '../entities/Entity';
 import { GreyboxProp } from '../entities/GreyboxProp';
 import { GreyboxApartment } from '../stage/GreyboxApartment';
 
+/**
+ * Core 60Hz deterministic simulation & Three.js rendering orchestrator.
+ *
+ * Strictly decoupled from React: UI state changes enter via setter methods and
+ * leave via lightweight callback hooks wired inside the `/src/bridge` boundary.
+ */
 export class GameEngine {
   private static instance: GameEngine | null = null;
   private static rapierInitPromise: Promise<void> | null = null;
 
   private readonly tuning = TuningManager.getInstance();
+  private readonly deckNavigator = new DeckNavigator();
   private unsubscribeTuning: (() => void) | null = null;
-  private onTuningToggle: (() => void) | null = null;
+
+  private onTuningToggle: ((slot: number) => void) | null = null;
+  private onPauseToggle: (() => void) | null = null;
+  private onDeckNavCommand: ((cmd: DeckNavCommand) => void) | null = null;
 
   private scene: THREE.Scene | null = null;
   private cameraRig: CameraRig | null = null;
@@ -32,7 +43,10 @@ export class GameEngine {
   private tickCount = 0;
   private sessionId = 0;
   private isRunning = false;
+
   private simulationFrozen = false;
+  private deckOwnerSlot: number | null = null;
+  private backdropHex = '#e6e0d5';
 
   // Temporary sandbox verification state (replaced by Fighter FSM in #28)
   private debugYawBias = 0;
@@ -48,12 +62,42 @@ export class GameEngine {
     return GameEngine.instance;
   }
 
-  public setOnTuningToggle(callback: (() => void) | null): void {
+  public setOnTuningToggle(callback: ((slot: number) => void) | null): void {
     this.onTuningToggle = callback;
+  }
+
+  public setOnPauseToggle(callback: (() => void) | null): void {
+    this.onPauseToggle = callback;
+  }
+
+  public setOnDeckNavCommand(callback: ((cmd: DeckNavCommand) => void) | null): void {
+    this.onDeckNavCommand = callback;
   }
 
   public setSimulationFrozen(frozen: boolean): void {
     this.simulationFrozen = frozen;
+  }
+
+  /**
+   * Assigns which player controller slot currently owns the Tuning Deck.
+   * While assigned, that slot's inputs route exclusively to {@link DeckNavigator}
+   * while the player's physical body continues simulating live in the room.
+   */
+  public setDeckOwnerSlot(slot: number | null): void {
+    if (this.deckOwnerSlot !== slot) {
+      this.deckOwnerSlot = slot;
+      this.deckNavigator.reset();
+    }
+  }
+
+  /**
+   * Updates the 3D void color behind the apartment from the active ThemeBlueprint.
+   */
+  public setBackdropColor(hexColor: string): void {
+    this.backdropHex = hexColor;
+    if (this.scene) {
+      this.scene.background = new THREE.Color(hexColor);
+    }
   }
 
   public async init(canvas: HTMLCanvasElement): Promise<void> {
@@ -71,9 +115,9 @@ export class GameEngine {
 
     const config = this.tuning.getConfig();
 
-    // 1. Three.js Scene & Void Background
+    // 1. Three.js Scene & Theme-Synced Studio Backdrop
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0b10);
+    scene.background = new THREE.Color(this.backdropHex);
     this.scene = scene;
 
     // 2. Constrained Pivot CameraRig & 4-Player InputManager
@@ -90,11 +134,11 @@ export class GameEngine {
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer = renderer;
 
-    // 4. Lighting
-    const hemiLight = new THREE.HemisphereLight(0xf5efe6, 0x2a2730, 0.65);
+    // 4. Warm Daylight-Studio Lighting
+    const hemiLight = new THREE.HemisphereLight(0xfffaf0, 0x7d7468, 0.85);
     scene.add(hemiLight);
 
-    const overheadLight = new THREE.DirectionalLight(0xfff1dc, 1.4);
+    const overheadLight = new THREE.DirectionalLight(0xfff4e0, 1.35);
     overheadLight.position.set(2.5, 9, 3.5);
     overheadLight.castShadow = true;
     overheadLight.shadow.mapSize.set(1024, 1024);
@@ -106,7 +150,7 @@ export class GameEngine {
     overheadLight.shadow.camera.bottom = -7;
     scene.add(overheadLight);
 
-    // 5. Rapier3D Physics World (driven by live TuningManager gravity)
+    // 5. Rapier3D Physics World
     const world = new RAPIER.World({ x: 0, y: config.world.gravity, z: 0 });
     world.timestep = ENGINE_CONFIG.FIXED_DT;
     this.world = world;
@@ -132,7 +176,7 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
 
     console.info(
-      `[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz, ${config.world.roomHeight}m loft). Press Tab or Select to open Tuning Deck.`
+      `[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz, ${config.world.roomHeight}m loft). Select/Tab: Tuning Deck | Start/Esc: Pause.`
     );
   }
 
@@ -147,10 +191,8 @@ export class GameEngine {
   private handleTuningChange = (config: TuningConfig): void => {
     if (!this.world || !this.scene) return;
 
-    // Live gravity update
     this.world.gravity = { x: 0, y: config.world.gravity, z: 0 };
 
-    // Live prop restitution update
     for (const entity of this.entities.values()) {
       const count = entity.rigidBody.numColliders();
       for (let i = 0; i < count; i++) {
@@ -159,12 +201,10 @@ export class GameEngine {
       entity.rigidBody.wakeUp();
     }
 
-    // Live loft ceiling height rebuild
     if (this.apartment && Math.abs(this.apartment.roomHeight - config.world.roomHeight) > 0.01) {
       this.apartment.dispose(this.scene, this.world);
       this.apartment = new GreyboxApartment(this.scene, this.world, config.world.roomHeight);
 
-      // Keep entities safely below a lowered ceiling
       const safeMaxY = config.world.roomHeight - 0.6;
       for (const entity of this.entities.values()) {
         const pos = entity.rigidBody.translation();
@@ -184,7 +224,7 @@ export class GameEngine {
       id: 'test_prop_1',
       size: [0.7, 0.7, 0.7],
       position: [-2.4, 3.2, -1.2],
-      color: 0x4c8bf5,
+      color: 0x3e6990,
       restitution: config.world.propRestitution,
     });
     dropA.rigidBody.setAngvel({ x: 2.5, y: 1.2, z: -1.8 }, true);
@@ -194,7 +234,7 @@ export class GameEngine {
       id: 'test_prop_2',
       size: [0.55, 0.9, 0.55],
       position: [2.4, 2.4, 1.4],
-      color: 0xe05252,
+      color: 0xc85a32,
       restitution: config.world.propRestitution,
     });
     dropB.rigidBody.setLinvel({ x: -2.2, y: 0, z: 0.5 }, true);
@@ -224,17 +264,34 @@ export class GameEngine {
   private fixedUpdate(dt: number): void {
     if (!this.world || !this.inputManager) return;
 
-    // 1. Always poll inputs so Select/Tab can unfreeze or toggle the Tuning Deck
+    // 1. Always poll inputs so Start/Select and controller deck navigation work even while frozen
     this.inputManager.poll();
 
     for (const input of this.inputManager.getAllInputs()) {
-      if (input.connected && input.buttons.select.justPressed) {
-        this.onTuningToggle?.();
+      if (!input.connected) continue;
+
+      if (input.buttons.start.justPressed) {
+        this.onPauseToggle?.();
+      }
+
+      if (input.buttons.select.justPressed) {
+        this.onTuningToggle?.(input.slot);
         break;
       }
     }
 
-    // 2. Skip physics stepping while Tuning Deck is set to FROZEN
+    // 2. Route owning player's controller inputs exclusively to the Tuning Deck
+    if (this.deckOwnerSlot !== null) {
+      const ownerInput = this.inputManager.getPlayerInput(this.deckOwnerSlot);
+      if (ownerInput.connected) {
+        const navCommands = this.deckNavigator.poll(ownerInput);
+        for (const cmd of navCommands) {
+          this.onDeckNavCommand?.(cmd);
+        }
+      }
+    }
+
+    // 3. Skip physics stepping while explicitly paused/frozen via Start or Deck switch
     if (this.simulationFrozen) {
       return;
     }
@@ -251,23 +308,26 @@ export class GameEngine {
       this.debugYawBias = Math.min(this.debugYawBias + pivotSpeed * dt, maxYawRad);
     }
 
-    // 3. Capture transforms & step entity logic
+    // 4. Capture transforms & step entity logic
     for (const entity of this.entities.values()) {
       entity.capturePreviousTransform();
       entity.fixedUpdate(dt);
     }
 
-    // 4. Step Rapier physics at 60Hz
+    // 5. Step Rapier physics at 60Hz
     this.world.step();
     this.tickCount += 1;
   }
 
   /**
-   * Temporary verification harness hooked to live TuningManager parameters
-   * so you can feel Run Speed, Jump Vy, Air Jumps, and Gravity live until #28 Fighter lands.
+   * Temporary verification harness hooked to live TuningManager parameters.
+   * Demonstrates live-physics input detach when Slot 0 owns the Tuning Deck.
    */
   private handleInputVerification(): void {
     if (!this.inputManager) return;
+
+    // Input detaches while P1 owns the Tuning Deck, but Rapier physics keep running live
+    if (this.deckOwnerSlot === 0) return;
 
     const p1 = this.inputManager.getPlayerInput(0);
     const testBlock = this.entities.get('test_prop_1');
