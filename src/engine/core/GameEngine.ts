@@ -2,9 +2,21 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CAMERA_CONFIG, ENGINE_CONFIG } from '../config/constants';
 import { CameraRig } from './CameraRig';
+import { InputManager, type ActionButton } from './InputManager';
 import { Entity } from '../entities/Entity';
 import { GreyboxProp } from '../entities/GreyboxProp';
 import { GreyboxApartment } from '../stage/GreyboxApartment';
+
+const LOGGED_BUTTONS: readonly ActionButton[] = [
+  'a',
+  'b',
+  'x',
+  'y',
+  'lb',
+  'rb',
+  'lt',
+  'rt',
+];
 
 export class GameEngine {
   private static instance: GameEngine | null = null;
@@ -12,6 +24,7 @@ export class GameEngine {
 
   private scene: THREE.Scene | null = null;
   private cameraRig: CameraRig | null = null;
+  private inputManager: InputManager | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
   private world: RAPIER.World | null = null;
   private apartment: GreyboxApartment | null = null;
@@ -26,7 +39,7 @@ export class GameEngine {
   private sessionId = 0;
   private isRunning = false;
 
-  // Temporary verification controls until InputManager (#27) & Fighter (#28)
+  // Temporary debug camera pivot (Q / E) until match camera polish
   private debugYawBias = 0;
   private readonly heldDebugKeys = new Set<string>();
 
@@ -57,10 +70,11 @@ export class GameEngine {
     scene.background = new THREE.Color(0x0b0b10);
     this.scene = scene;
 
-    // 2. Constrained Pivot CameraRig
+    // 2. Constrained Pivot CameraRig & 4-Player InputManager
     const width = canvas.clientWidth || window.innerWidth;
     const height = canvas.clientHeight || window.innerHeight;
     this.cameraRig = new CameraRig(width / height);
+    this.inputManager = new InputManager();
 
     // 3. Renderer
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -108,7 +122,7 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
 
     console.info(
-      `[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz). Debug keys: Q/E pivot camera, Space toss blocks.`
+      `[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz). Wake up a controller or use WASD + Space/J/K/L/U/O/Shift.`
     );
   }
 
@@ -163,7 +177,11 @@ export class GameEngine {
   };
 
   private fixedUpdate(dt: number): void {
-    if (!this.world) return;
+    if (!this.world || !this.inputManager) return;
+
+    // 1. Poll 4-player Gamepad / Keyboard inputs
+    this.inputManager.poll();
+    this.handleInputVerification();
 
     // Temporary debug camera pivot testing (Q / E)
     const maxYawRad = THREE.MathUtils.degToRad(CAMERA_CONFIG.MAX_YAW_DEG);
@@ -175,13 +193,54 @@ export class GameEngine {
       this.debugYawBias = Math.min(this.debugYawBias + pivotSpeed * dt, maxYawRad);
     }
 
+    // 2. Capture transforms & step entity logic
     for (const entity of this.entities.values()) {
       entity.capturePreviousTransform();
       entity.fixedUpdate(dt);
     }
 
+    // 3. Step Rapier physics at 60Hz
     this.world.step();
     this.tickCount += 1;
+  }
+
+  /**
+   * Temporary #27 verification harness: lets you push the blue block with Stick/WASD,
+   * pop it with A/Space, and inspect frame-exact heldFrames in DevTools Console.
+   * Replaced by Fighter FSM in #28.
+   */
+  private handleInputVerification(): void {
+    if (!this.inputManager) return;
+
+    const p1 = this.inputManager.getPlayerInput(0);
+    const testBlock = this.entities.get('test_prop_1');
+
+    if (p1.connected && testBlock) {
+      if (p1.moveX !== 0 || p1.moveZ !== 0) {
+        const vel = testBlock.rigidBody.linvel();
+        testBlock.rigidBody.setLinvel(
+          { x: p1.moveX * 6, y: vel.y, z: p1.moveZ * 6 },
+          true
+        );
+      }
+
+      if (p1.buttons.a.justPressed) {
+        const vel = testBlock.rigidBody.linvel();
+        testBlock.rigidBody.setLinvel({ x: vel.x, y: 9.5, z: vel.z }, true);
+      }
+    }
+
+    for (const input of this.inputManager.getAllInputs()) {
+      if (!input.connected) continue;
+      for (const btnName of LOGGED_BUTTONS) {
+        const btn = input.buttons[btnName];
+        if (btn.justReleased) {
+          console.info(
+            `[Input P${input.slot + 1} (${input.source})] ${btnName.toUpperCase()} released after ${btn.lastHeldFrames}f`
+          );
+        }
+      }
+    }
   }
 
   private render(alpha: number, renderDt: number): void {
@@ -213,20 +272,6 @@ export class GameEngine {
 
   private handleDebugKeyDown = (event: KeyboardEvent): void => {
     this.heldDebugKeys.add(event.code);
-
-    if (event.code === 'Space') {
-      // Toss test blocks to verify live bounding-box framing & occlusion fading
-      for (const entity of this.entities.values()) {
-        entity.rigidBody.setLinvel(
-          {
-            x: (Math.random() - 0.5) * 14,
-            y: 6 + Math.random() * 6,
-            z: (Math.random() - 0.5) * 12,
-          },
-          true
-        );
-      }
-    }
   };
 
   private handleDebugKeyUp = (event: KeyboardEvent): void => {
@@ -246,6 +291,11 @@ export class GameEngine {
     window.removeEventListener('keydown', this.handleDebugKeyDown);
     window.removeEventListener('keyup', this.handleDebugKeyUp);
     this.heldDebugKeys.clear();
+
+    if (this.inputManager) {
+      this.inputManager.dispose();
+      this.inputManager = null;
+    }
 
     if (this.scene && this.world) {
       for (const entity of this.entities.values()) {
