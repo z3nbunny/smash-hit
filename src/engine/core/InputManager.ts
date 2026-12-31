@@ -19,15 +19,10 @@ export type ActionButton =
 export type InputSource = 'gamepad' | 'keyboard' | 'none';
 
 export interface ButtonState {
-  /** True on every 60Hz tick the button is physically held down. */
   isHeld: boolean;
-  /** True only on the single 60Hz tick the button transitions up -> down. */
   justPressed: boolean;
-  /** True only on the single 60Hz tick the button transitions down -> up. */
   justReleased: boolean;
-  /** Consecutive 60Hz ticks the button has been held (0 when released). */
   heldFrames: number;
-  /** Exact held duration recorded on the tick of release (short-hop / tap-throw checks). */
   lastHeldFrames: number;
 }
 
@@ -35,73 +30,84 @@ export interface PlayerInputState {
   readonly slot: number;
   connected: boolean;
   source: InputSource;
-  /** Rescaled horizontal stick axis (-1 west to +1 east, World X). */
   moveX: number;
-  /** Rescaled depth stick axis (-1 north to +1 south, World Z). */
   moveZ: number;
   readonly buttons: Record<ActionButton, ButtonState>;
 }
 
 const ALL_BUTTONS: readonly ActionButton[] = [
-  'a',
-  'b',
-  'x',
-  'y',
-  'lb',
-  'rb',
-  'lt',
-  'rt',
-  'select',
-  'start',
-  'dpadUp',
-  'dpadDown',
-  'dpadLeft',
-  'dpadRight',
+  'a', 'b', 'x', 'y', 'lb', 'rb', 'lt', 'rt',
+  'select', 'start', 'dpadUp', 'dpadDown', 'dpadLeft', 'dpadRight',
 ];
 
-/** W3C Standard Gamepad ("Xbox") button indices. */
 const STANDARD_GAMEPAD_MAP: Record<ActionButton, number> = {
-  a: 0,
-  b: 1,
-  x: 2,
-  y: 3,
-  lb: 4,
-  rb: 5,
-  lt: 6,
-  rt: 7,
-  select: 8,
-  start: 9,
-  dpadUp: 12,
-  dpadDown: 13,
-  dpadLeft: 14,
-  dpadRight: 15,
+  a: 0, b: 1, x: 2, y: 3, lb: 4, rb: 5, lt: 6, rt: 7,
+  select: 8, start: 9, dpadUp: 12, dpadDown: 13, dpadLeft: 14, dpadRight: 15,
 };
 
-/** Keyboard fallback bindings mapped to Player Slot 0. */
-const KEYBOARD_BUTTON_MAP: Record<ActionButton, readonly string[]> = {
-  a: ['Space'],
-  b: ['KeyJ'],
-  x: ['KeyK'],
-  y: ['KeyL'],
-  lb: ['KeyU', 'BracketLeft'],
-  rb: ['KeyO', 'BracketRight'],
-  lt: ['ShiftLeft', 'KeyI'],
-  rt: ['ShiftRight'],
-  select: ['Tab'],
-  start: ['Escape', 'KeyP'],
-  dpadUp: ['ArrowUp'],
-  dpadDown: ['ArrowDown'],
-  dpadLeft: ['ArrowLeft'],
-  dpadRight: ['ArrowRight'],
+interface KeyboardProfile {
+  moveLeft: string[];
+  moveRight: string[];
+  moveUp: string[];
+  moveDown: string[];
+  buttons: Record<ActionButton, readonly string[]>;
+}
+
+/** Keyboard Player A: WASD + Space/J/K/L, Tab (Select), Esc/P (Start), Arrows for D-Pad. */
+const KEYBOARD_PROFILE_1: KeyboardProfile = {
+  moveLeft: ['KeyA'],
+  moveRight: ['KeyD'],
+  moveUp: ['KeyW'],
+  moveDown: ['KeyS'],
+  buttons: {
+    a: ['Space'],
+    b: ['KeyJ'],
+    x: ['KeyK'],
+    y: ['KeyL'],
+    lb: ['KeyU', 'BracketLeft'],
+    rb: ['KeyO', 'BracketRight'],
+    lt: ['ShiftLeft', 'KeyI'],
+    rt: ['ShiftRight'],
+    select: ['Tab'],
+    start: ['Escape', 'KeyP'],
+    dpadUp: ['ArrowUp'],
+    dpadDown: ['ArrowDown'],
+    dpadLeft: ['ArrowLeft'],
+    dpadRight: ['ArrowRight'],
+  },
 };
+
+/** Keyboard Player B: Numpad/IJKL-style secondary layout so two people can share one keyboard. */
+const KEYBOARD_PROFILE_2: KeyboardProfile = {
+  moveLeft: ['Numpad4'],
+  moveRight: ['Numpad6'],
+  moveUp: ['Numpad8'],
+  moveDown: ['Numpad5'],
+  buttons: {
+    a: ['Numpad0', 'Slash'],
+    b: ['Numpad1', 'Period'],
+    x: ['Numpad2', 'Comma'],
+    y: ['Numpad3', 'Quote'],
+    lb: ['Numpad7', 'Semicolon'],
+    rb: ['Numpad9', 'Backslash'],
+    lt: ['NumpadSubtract'],
+    rt: ['NumpadAdd'],
+    select: ['Backspace'],
+    start: ['NumpadEnter'],
+    dpadUp: [],
+    dpadDown: [],
+    dpadLeft: [],
+    dpadRight: [],
+  },
+};
+
+const KEYBOARD_PROFILES: readonly KeyboardProfile[] = [
+  KEYBOARD_PROFILE_1,
+  KEYBOARD_PROFILE_2,
+];
 
 const PREVENT_DEFAULT_KEYS = new Set<string>([
-  'Space',
-  'Tab',
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
+  'Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
 ]);
 
 function isTextInputFocused(): boolean {
@@ -111,14 +117,11 @@ function isTextInputFocused(): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
 }
 
-/**
- * Deterministic 60Hz input poller supporting up to 4 HTML5 Standard Gamepads
- * plus a Slot 0 keyboard fallback for single-machine testing.
- */
 export class InputManager {
   private readonly slots: PlayerInputState[] = [];
   private readonly heldKeys = new Set<string>();
   private keyboardActive = false;
+  private keyboardSlotCount = 2;
 
   constructor() {
     for (let slot = 0; slot < MATCH_RULES.MAX_PLAYERS; slot++) {
@@ -132,18 +135,23 @@ export class InputManager {
     window.addEventListener('gamepaddisconnected', this.handleGamepadDisconnected);
   }
 
-  /**
-   * Samples all connected gamepads and keyboard state once per 60Hz engine tick.
-   */
+  /** Sets how many virtual keyboard players (0–2) fill open gamepad slots. */
+  public setKeyboardSlotCount(count: 0 | 1 | 2): void {
+    this.keyboardSlotCount = count;
+  }
+
   public poll(): void {
     const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
     const typingInUi = isTextInputFocused();
+    const occupiedByGamepad = new Set<number>();
 
+    // Pass 1: Bind physical gamepads to their hardware slots
     for (let slot = 0; slot < MATCH_RULES.MAX_PLAYERS; slot++) {
       const state = this.slots[slot];
       const pad = gamepads[slot] ?? null;
 
       if (pad && pad.connected) {
+        occupiedByGamepad.add(slot);
         state.connected = true;
         state.source = 'gamepad';
 
@@ -152,35 +160,44 @@ export class InputManager {
         state.moveZ = stick.z;
 
         for (const button of ALL_BUTTONS) {
-          const isDown = this.readGamepadButton(pad, button);
-          this.advanceButtonState(state.buttons[button], isDown);
+          this.advanceButtonState(state.buttons[button], this.readGamepadButton(pad, button));
         }
-      } else if (slot === 0 && this.keyboardActive) {
+      }
+    }
+
+    // Pass 2: Assign up to 2 keyboard profiles into the first open slots
+    let nextProfileIndex = 0;
+    const kbAssignments = new Map<number, KeyboardProfile>();
+    if (this.keyboardActive && !typingInUi && this.keyboardSlotCount > 0) {
+      for (let slot = 0; slot < MATCH_RULES.MAX_PLAYERS; slot++) {
+        if (occupiedByGamepad.has(slot)) continue;
+        if (nextProfileIndex >= this.keyboardSlotCount) break;
+        kbAssignments.set(slot, KEYBOARD_PROFILES[nextProfileIndex]);
+        nextProfileIndex += 1;
+      }
+    }
+
+    for (let slot = 0; slot < MATCH_RULES.MAX_PLAYERS; slot++) {
+      if (occupiedByGamepad.has(slot)) continue;
+      const state = this.slots[slot];
+      const profile = kbAssignments.get(slot);
+
+      if (profile) {
         state.connected = true;
         state.source = 'keyboard';
+        const stick = this.readKeyboardStick(profile);
+        state.moveX = stick.x;
+        state.moveZ = stick.z;
 
-        if (typingInUi) {
-          state.moveX = 0;
-          state.moveZ = 0;
-          for (const button of ALL_BUTTONS) {
-            this.advanceButtonState(state.buttons[button], false);
-          }
-        } else {
-          const stick = this.readKeyboardStick();
-          state.moveX = stick.x;
-          state.moveZ = stick.z;
-
-          for (const button of ALL_BUTTONS) {
-            const isDown = this.readKeyboardButton(button);
-            this.advanceButtonState(state.buttons[button], isDown);
-          }
+        for (const button of ALL_BUTTONS) {
+          const isDown = profile.buttons[button].some((code) => this.heldKeys.has(code));
+          this.advanceButtonState(state.buttons[button], isDown);
         }
       } else {
         state.connected = false;
         state.source = 'none';
         state.moveX = 0;
         state.moveZ = 0;
-
         for (const button of ALL_BUTTONS) {
           this.advanceButtonState(state.buttons[button], false);
         }
@@ -212,27 +229,15 @@ export class InputManager {
     const buttons = {} as Record<ActionButton, ButtonState>;
     for (const button of ALL_BUTTONS) {
       buttons[button] = {
-        isHeld: false,
-        justPressed: false,
-        justReleased: false,
-        heldFrames: 0,
-        lastHeldFrames: 0,
+        isHeld: false, justPressed: false, justReleased: false,
+        heldFrames: 0, lastHeldFrames: 0,
       };
     }
-
-    return {
-      slot,
-      connected: false,
-      source: 'none',
-      moveX: 0,
-      moveZ: 0,
-      buttons,
-    };
+    return { slot, connected: false, source: 'none', moveX: 0, moveZ: 0, buttons };
   }
 
   private advanceButtonState(btn: ButtonState, isDown: boolean): void {
     const wasHeld = btn.isHeld;
-
     btn.justPressed = isDown && !wasHeld;
     btn.justReleased = !isDown && wasHeld;
     btn.isHeld = isDown;
@@ -252,64 +257,38 @@ export class InputManager {
   private applyRadialDeadzone(rawX: number, rawY: number): { x: number; z: number } {
     const magnitude = Math.hypot(rawX, rawY);
     const deadzone = INPUT_CONFIG.STICK_DEADZONE;
-
-    if (magnitude < deadzone) {
-      return { x: 0, z: 0 };
-    }
+    if (magnitude < deadzone) return { x: 0, z: 0 };
 
     const normalizedMag = Math.min((magnitude - deadzone) / (1 - deadzone), 1);
     const scale = normalizedMag / magnitude;
-
-    return {
-      x: rawX * scale,
-      z: rawY * scale,
-    };
+    return { x: rawX * scale, z: rawY * scale };
   }
 
   private readGamepadButton(pad: Gamepad, button: ActionButton): boolean {
-    const index = STANDARD_GAMEPAD_MAP[button];
-    const gpButton = pad.buttons[index];
+    const gpButton = pad.buttons[STANDARD_GAMEPAD_MAP[button]];
     if (!gpButton) return false;
-
     if (button === 'lt' || button === 'rt') {
       return gpButton.pressed || gpButton.value >= INPUT_CONFIG.TRIGGER_THRESHOLD;
     }
-
     return gpButton.pressed;
   }
 
-  private readKeyboardStick(): { x: number; z: number } {
+  private readKeyboardStick(profile: KeyboardProfile): { x: number; z: number } {
     let x = 0;
     let z = 0;
-
-    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) x -= 1;
-    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) x += 1;
-    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) z -= 1;
-    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) z += 1;
+    if (profile.moveLeft.some((c) => this.heldKeys.has(c))) x -= 1;
+    if (profile.moveRight.some((c) => this.heldKeys.has(c))) x += 1;
+    if (profile.moveUp.some((c) => this.heldKeys.has(c))) z -= 1;
+    if (profile.moveDown.some((c) => this.heldKeys.has(c))) z += 1;
 
     const mag = Math.hypot(x, z);
-    if (mag > 1) {
-      x /= mag;
-      z /= mag;
-    }
-
+    if (mag > 1) { x /= mag; z /= mag; }
     return { x, z };
-  }
-
-  private readKeyboardButton(button: ActionButton): boolean {
-    const codes = KEYBOARD_BUTTON_MAP[button];
-    for (const code of codes) {
-      if (this.heldKeys.has(code)) return true;
-    }
-    return false;
   }
 
   private handleKeyDown = (event: KeyboardEvent): void => {
     if (isTextInputFocused()) return;
-
-    if (PREVENT_DEFAULT_KEYS.has(event.code)) {
-      event.preventDefault();
-    }
+    if (PREVENT_DEFAULT_KEYS.has(event.code)) event.preventDefault();
     this.keyboardActive = true;
     this.heldKeys.add(event.code);
   };
@@ -323,9 +302,8 @@ export class InputManager {
   };
 
   private handleGamepadConnected = (event: GamepadEvent): void => {
-    const { index, id, mapping } = event.gamepad;
     console.info(
-      `[InputManager] Controller connected on Slot ${index + 1}: "${id}" (mapping: ${mapping || 'non-standard'})`
+      `[InputManager] Controller connected on Slot ${event.gamepad.index + 1}: "${event.gamepad.id}"`
     );
   };
 
