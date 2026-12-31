@@ -6,8 +6,15 @@ import { CameraRig } from './CameraRig';
 import { DeckNavigator, type DeckNavCommand } from './DeckNavigator';
 import { InputManager } from './InputManager';
 import { Entity } from '../entities/Entity';
-import { GreyboxProp } from '../entities/GreyboxProp';
+import { Fighter } from '../entities/Fighter';
 import { GreyboxApartment } from '../stage/GreyboxApartment';
+
+const FIGHTER_SPAWNS: readonly { pos: [number, number, number]; color: number }[] = [
+  { pos: [-2.6, 1.2, -1.2], color: 0xc85a32 },
+  { pos: [2.6, 1.2, -1.2], color: 0x3e6990 },
+  { pos: [-2.6, 1.2, 1.6], color: 0xb8821d },
+  { pos: [2.6, 1.2, 1.6], color: 0x447654 },
+];
 
 /**
  * Core 60Hz deterministic simulation & Three.js rendering orchestrator.
@@ -48,10 +55,9 @@ export class GameEngine {
   private deckOwnerSlot: number | null = null;
   private backdropHex = '#e6e0d5';
 
-  // Temporary sandbox verification state (replaced by Fighter FSM in #28)
+  // Temporary debug camera pivot state until match camera polish
   private debugYawBias = 0;
   private readonly heldDebugKeys = new Set<string>();
-  private testBlockAirJumpsUsed = 0;
 
   private constructor() {}
 
@@ -155,9 +161,9 @@ export class GameEngine {
     world.timestep = ENGINE_CONFIG.FIXED_DT;
     this.world = world;
 
-    // 6. Greybox Loft Apartment (default 6.2m ceiling) & Verification Props
+    // 6. Greybox Loft Apartment (default 6.2m ceiling) & 4 Fighter Blocks
     this.apartment = new GreyboxApartment(scene, world, config.world.roomHeight);
-    this.spawnGreyboxTestProps(scene, world, config);
+    this.spawnFighters(scene, world, config);
 
     // 7. Subscribe to live TuningDeck changes
     this.unsubscribeTuning = this.tuning.subscribe(this.handleTuningChange);
@@ -171,7 +177,6 @@ export class GameEngine {
     this.accumulator = 0;
     this.tickCount = 0;
     this.debugYawBias = 0;
-    this.testBlockAirJumpsUsed = 0;
     this.isRunning = true;
     this.rafId = requestAnimationFrame(this.loop);
 
@@ -215,30 +220,21 @@ export class GameEngine {
     }
   };
 
-  private spawnGreyboxTestProps(
+  private spawnFighters(
     scene: THREE.Scene,
     world: RAPIER.World,
     config: TuningConfig
   ): void {
-    const dropA = new GreyboxProp(scene, world, {
-      id: 'test_prop_1',
-      size: [0.7, 0.7, 0.7],
-      position: [-2.4, 3.2, -1.2],
-      color: 0x3e6990,
-      restitution: config.world.propRestitution,
-    });
-    dropA.rigidBody.setAngvel({ x: 2.5, y: 1.2, z: -1.8 }, true);
-    this.addEntity(dropA);
-
-    const dropB = new GreyboxProp(scene, world, {
-      id: 'test_prop_2',
-      size: [0.55, 0.9, 0.55],
-      position: [2.4, 2.4, 1.4],
-      color: 0xc85a32,
-      restitution: config.world.propRestitution,
-    });
-    dropB.rigidBody.setLinvel({ x: -2.2, y: 0, z: 0.5 }, true);
-    this.addEntity(dropB);
+    for (let slot = 0; slot < FIGHTER_SPAWNS.length; slot++) {
+      const spawn = FIGHTER_SPAWNS[slot];
+      const fighter = new Fighter(scene, world, {
+        slot,
+        position: spawn.pos,
+        color: spawn.color,
+        restitution: config.world.propRestitution,
+      });
+      this.addEntity(fighter);
+    }
   }
 
   private loop = (now: number): void => {
@@ -296,8 +292,6 @@ export class GameEngine {
       return;
     }
 
-    this.handleInputVerification();
-
     // Temporary debug camera pivot testing (Q / E)
     const maxYawRad = THREE.MathUtils.degToRad(CAMERA_CONFIG.MAX_YAW_DEG);
     const pivotSpeed = 1.4;
@@ -308,8 +302,12 @@ export class GameEngine {
       this.debugYawBias = Math.min(this.debugYawBias + pivotSpeed * dt, maxYawRad);
     }
 
-    // 4. Capture transforms & step entity logic
+    // 4. Feed per-slot inputs (with Tuning Deck detach), capture transforms & step FSM
     for (const entity of this.entities.values()) {
+      if (entity instanceof Fighter) {
+        const slotInput = this.inputManager.getPlayerInput(entity.slot);
+        entity.setInput(slotInput, this.deckOwnerSlot === entity.slot);
+      }
       entity.capturePreviousTransform();
       entity.fixedUpdate(dt);
     }
@@ -317,53 +315,6 @@ export class GameEngine {
     // 5. Step Rapier physics at 60Hz
     this.world.step();
     this.tickCount += 1;
-  }
-
-  /**
-   * Temporary verification harness hooked to live TuningManager parameters.
-   * Demonstrates live-physics input detach when Slot 0 owns the Tuning Deck.
-   */
-  private handleInputVerification(): void {
-    if (!this.inputManager) return;
-
-    // Input detaches while P1 owns the Tuning Deck, but Rapier physics keep running live
-    if (this.deckOwnerSlot === 0) return;
-
-    const p1 = this.inputManager.getPlayerInput(0);
-    const testBlock = this.entities.get('test_prop_1');
-    if (!p1.connected || !testBlock) return;
-
-    const loco = this.tuning.getConfig().locomotion;
-    const pos = testBlock.rigidBody.translation();
-    const isNearFloor = pos.y <= 0.42;
-
-    if (isNearFloor) {
-      this.testBlockAirJumpsUsed = 0;
-    }
-
-    if (p1.moveX !== 0 || p1.moveZ !== 0) {
-      const vel = testBlock.rigidBody.linvel();
-      testBlock.rigidBody.setLinvel(
-        { x: p1.moveX * loco.runSpeed, y: vel.y, z: p1.moveZ * loco.runSpeed },
-        true
-      );
-    }
-
-    if (p1.buttons.a.justPressed) {
-      const canAirJump =
-        loco.infiniteAirJumps || this.testBlockAirJumpsUsed < loco.maxAirJumps;
-
-      if (isNearFloor || canAirJump) {
-        if (!isNearFloor && !loco.infiniteAirJumps) {
-          this.testBlockAirJumpsUsed += 1;
-        }
-        const vel = testBlock.rigidBody.linvel();
-        testBlock.rigidBody.setLinvel(
-          { x: vel.x, y: loco.fullHopVy, z: vel.z },
-          true
-        );
-      }
-    }
   }
 
   private render(alpha: number, renderDt: number): void {
