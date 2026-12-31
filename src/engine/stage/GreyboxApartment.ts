@@ -10,15 +10,18 @@ interface StaticSurface {
 }
 
 export class GreyboxApartment {
+  public readonly roomHeight: number;
+
   private readonly root = new THREE.Group();
   private readonly bodies: RAPIER.RigidBody[] = [];
   private readonly occludableMeshes: THREE.Mesh[] = [];
 
-  constructor(scene: THREE.Scene, world: RAPIER.World) {
+  constructor(scene: THREE.Scene, world: RAPIER.World, roomHeight = 6.2) {
+    this.roomHeight = roomHeight;
     this.root.name = 'greybox_windowless_apartment';
 
     const roomW = 10;
-    const roomH = 4.2;
+    const roomH = roomHeight;
     const roomD = 8;
     const thickness = 0.3;
 
@@ -90,6 +93,12 @@ export class GreyboxApartment {
     doorMesh.position.set(-2.2, 1.125, -roomD / 2 + 0.04);
     doorMesh.receiveShadow = true;
     this.root.add(doorMesh);
+
+    // Subtle height-reference stripe at 2.1m (standard top-bunk / door lintel height)
+    const bunkLineMat = new THREE.MeshBasicMaterial({ color: 0x5c574f });
+    const bunkRef = new THREE.Mesh(new THREE.BoxGeometry(roomW - 0.2, 0.03, 0.03), bunkLineMat);
+    bunkRef.position.set(0, 2.1, -roomD / 2 + 0.02);
+    this.root.add(bunkRef);
 
     // Subtle floor grid lines to make 3D depth & spacing easy to read during prototyping
     const grid = new THREE.GridHelper(roomW, 10, 0x2b241e, 0x4a3d33);

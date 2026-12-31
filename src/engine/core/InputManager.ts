@@ -9,6 +9,7 @@ export type ActionButton =
   | 'rb'
   | 'lt'
   | 'rt'
+  | 'select'
   | 'start';
 
 export type InputSource = 'gamepad' | 'keyboard' | 'none';
@@ -42,6 +43,7 @@ const ALL_BUTTONS: readonly ActionButton[] = [
   'rb',
   'lt',
   'rt',
+  'select',
   'start',
 ];
 
@@ -55,6 +57,7 @@ const STANDARD_GAMEPAD_MAP: Record<ActionButton, number> = {
   rb: 5,
   lt: 6,
   rt: 7,
+  select: 8,
   start: 9,
 };
 
@@ -68,16 +71,25 @@ const KEYBOARD_BUTTON_MAP: Record<ActionButton, readonly string[]> = {
   rb: ['KeyO'],
   lt: ['ShiftLeft', 'KeyI'],
   rt: ['ShiftRight'],
+  select: ['Tab'],
   start: ['Enter'],
 };
 
 const PREVENT_DEFAULT_KEYS = new Set<string>([
   'Space',
+  'Tab',
   'ArrowUp',
   'ArrowDown',
   'ArrowLeft',
   'ArrowRight',
 ]);
+
+function isTextInputFocused(): boolean {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return false;
+  const tag = active.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable;
+}
 
 export class InputManager {
   private readonly slots: PlayerInputState[] = [];
@@ -101,6 +113,7 @@ export class InputManager {
    */
   public poll(): void {
     const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const typingInUi = isTextInputFocused();
 
     for (let slot = 0; slot < MATCH_RULES.MAX_PLAYERS; slot++) {
       const state = this.slots[slot];
@@ -122,13 +135,21 @@ export class InputManager {
         state.connected = true;
         state.source = 'keyboard';
 
-        const stick = this.readKeyboardStick();
-        state.moveX = stick.x;
-        state.moveZ = stick.z;
+        if (typingInUi) {
+          state.moveX = 0;
+          state.moveZ = 0;
+          for (const button of ALL_BUTTONS) {
+            this.advanceButtonState(state.buttons[button], false);
+          }
+        } else {
+          const stick = this.readKeyboardStick();
+          state.moveX = stick.x;
+          state.moveZ = stick.z;
 
-        for (const button of ALL_BUTTONS) {
-          const isDown = this.readKeyboardButton(button);
-          this.advanceButtonState(state.buttons[button], isDown);
+          for (const button of ALL_BUTTONS) {
+            const isDown = this.readKeyboardButton(button);
+            this.advanceButtonState(state.buttons[button], isDown);
+          }
         }
       } else {
         state.connected = false;
@@ -212,7 +233,6 @@ export class InputManager {
       return { x: 0, z: 0 };
     }
 
-    // Rescale smoothly from [deadzone, 1] -> [0, 1] so subtle tilts don't snap abruptly
     const normalizedMag = Math.min((magnitude - deadzone) / (1 - deadzone), 1);
     const scale = normalizedMag / magnitude;
 
@@ -261,6 +281,8 @@ export class InputManager {
   }
 
   private handleKeyDown = (event: KeyboardEvent): void => {
+    if (isTextInputFocused()) return;
+
     if (PREVENT_DEFAULT_KEYS.has(event.code)) {
       event.preventDefault();
     }
