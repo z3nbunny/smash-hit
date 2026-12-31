@@ -12,5 +12,50 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background-color: #0b0b10;
+  background-color: var(--ui-canvas-backdrop, #e6e0d5);
+  color: var(--ui-ink, #26231f);
+  font-family: var(--font-body, system-ui, sans-serif);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Tactile understated scrollbar for Tuning Deck channel view */
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ui-border-strong, rgba(38, 35, 31, 0.24));
+  border-radius: 999px;
+}
+
+/* Consistent warm range slider styling */
+input[type="range"].tuning-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ui-surface-recessed, #e5dec9);
+  outline: none;
+}
+
+input[type="range"].tuning-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ui-accent-primary, #c85a32);
+  border: 2px solid var(--ui-surface-elevated, #faf8f3);
+  box-shadow: 0 1px 3px rgba(38, 35, 31, 0.28);
+  cursor: pointer;
+}
+
+input[type="range"].tuning-slider:disabled::-webkit-slider-thumb {
+  background: var(--ui-ink-muted, #6e685e);
+  cursor: not-allowed;
 }

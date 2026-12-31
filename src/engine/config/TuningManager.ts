@@ -25,13 +25,32 @@ export interface LocomotionTuning {
 }
 
 export interface CombatTuning {
+  /** Global multiplier applied to inverse-HP knockback velocity. */
   knockbackScale: number;
+  /** Soft 3D attack facing magnetism half-angle (degrees). */
   attackMagnetismDeg: number;
+  /** Damped spring stiffness for Tier 1 flinch impulses. */
   springBoneStiffness: number;
+  /** Launch speed threshold (m/s) that promotes hits into Tier 2 Active Ragdoll. */
   activeRagdollThreshold: number;
+  /** Base grab escape duration before victim Meta Meter scaling (60Hz frames). */
   grabEscapeBaseFrames: number;
+  /** Normal LT/RT Guard outline integrity pool. */
   shieldMaxHp: number;
+  /** Passive drain rate while holding normal LT/RT Guard (HP/sec). */
   shieldDrainPerSec: number;
+  /** When ON, the Tuning Forcefield absorbs infinite damage while editing. */
+  tuningShieldInfinite: boolean;
+  /**
+   * Tuning Forcefield integrity pool (0 = zero protection; >0 absorbs 100% damage/KB
+   * with zero passive decay until broken). Clean exit before break refreshes to 100%.
+   */
+  tuningShieldHp: number;
+  /**
+   * Full combat recharge time (seconds) after the Tuning Forcefield has been broken.
+   * Lower values recharge nearly instantly; higher values enforce a long cooldown.
+   */
+  tuningShieldRechargeSec: number;
 }
 
 export interface VitalityTuning {
@@ -129,7 +148,7 @@ export const FACTORY_DEFAULTS: TuningConfig = {
     sheerWallStaminaMult: 1.0,
     ceilingStaminaMult: 1.4,
   },
-  combat: {
+combat: {
     knockbackScale: 1.0,
     attackMagnetismDeg: 28,
     springBoneStiffness: 18.0,
@@ -137,6 +156,9 @@ export const FACTORY_DEFAULTS: TuningConfig = {
     grabEscapeBaseFrames: 90,
     shieldMaxHp: 100,
     shieldDrainPerSec: 12,
+    tuningShieldInfinite: false,
+    tuningShieldHp: 60,
+    tuningShieldRechargeSec: 15.0,
   },
   vitality: {
     maxHp: 100,
@@ -193,7 +215,7 @@ export const TUNING_CATEGORIES: readonly TuningCategoryDescriptor[] = [
       { kind: 'range', key: 'ceilingStaminaMult', label: 'Ceiling Drain Mult', min: 0.2, max: 3.0, step: 0.1, unit: 'x' },
     ],
   },
-  {
+{
     id: 'combat',
     label: 'Combat',
     code: '03',
@@ -203,8 +225,11 @@ export const TUNING_CATEGORIES: readonly TuningCategoryDescriptor[] = [
       { kind: 'range', key: 'springBoneStiffness', label: 'Spring-Bone Stiffness', min: 4, max: 40, step: 1 },
       { kind: 'range', key: 'activeRagdollThreshold', label: 'Active Ragdoll Launch', min: 4, max: 30, step: 1, unit: 'm/s' },
       { kind: 'range', key: 'grabEscapeBaseFrames', label: 'Grab Escape Base', min: 30, max: 180, step: 5, unit: 'f' },
-      { kind: 'range', key: 'shieldMaxHp', label: 'Shield Max HP', min: 30, max: 200, step: 5 },
-      { kind: 'range', key: 'shieldDrainPerSec', label: 'Shield Drain Rate', min: 2, max: 35, step: 1, unit: '/s' },
+      { kind: 'range', key: 'shieldMaxHp', label: 'Guard Shield HP', min: 30, max: 200, step: 5 },
+      { kind: 'range', key: 'shieldDrainPerSec', label: 'Guard Drain Rate', min: 2, max: 35, step: 1, unit: '/s' },
+      { kind: 'toggle', key: 'tuningShieldInfinite', label: 'Infinite Tuning Shield', hint: 'Unbreakable forcefield while editing' },
+      { kind: 'range', key: 'tuningShieldHp', label: 'Tuning Shield HP', min: 0, max: 250, step: 5 },
+      { kind: 'range', key: 'tuningShieldRechargeSec', label: 'Tuning Shield Recharge', min: 0.2, max: 60.0, step: 0.2, unit: 's' },
     ],
   },
   {
