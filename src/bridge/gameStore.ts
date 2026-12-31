@@ -17,8 +17,13 @@ export interface MatchConfig {
 interface GameStoreState {
   screen: AppScreen;
   matchConfig: MatchConfig;
+  tuningDeckOpen: boolean;
+  simulationFrozen: boolean;
   setScreen: (screen: AppScreen) => void;
   updateMatchConfig: (partial: Partial<MatchConfig>) => void;
+  toggleTuningDeck: () => void;
+  setTuningDeckOpen: (open: boolean) => void;
+  setSimulationFrozen: (frozen: boolean) => void;
 }
 
 export const useGameStore = create<GameStoreState>((set) => ({
@@ -28,9 +33,15 @@ export const useGameStore = create<GameStoreState>((set) => ({
     items: { food: 4, sword: 1, audioDevice: 1 },
     placementMode: 'mixed',
   },
+  tuningDeckOpen: false,
+  simulationFrozen: false,
   setScreen: (screen) => set({ screen }),
   updateMatchConfig: (partial) =>
     set((state) => ({
       matchConfig: { ...state.matchConfig, ...partial },
     })),
+  toggleTuningDeck: () =>
+    set((state) => ({ tuningDeckOpen: !state.tuningDeckOpen })),
+  setTuningDeckOpen: (open) => set({ tuningDeckOpen: open }),
+  setSimulationFrozen: (frozen) => set({ simulationFrozen: frozen }),
 }));

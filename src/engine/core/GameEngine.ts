@@ -1,26 +1,20 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CAMERA_CONFIG, ENGINE_CONFIG } from '../config/constants';
+import { TuningManager, type TuningConfig } from '../config/TuningManager';
 import { CameraRig } from './CameraRig';
-import { InputManager, type ActionButton } from './InputManager';
+import { InputManager } from './InputManager';
 import { Entity } from '../entities/Entity';
 import { GreyboxProp } from '../entities/GreyboxProp';
 import { GreyboxApartment } from '../stage/GreyboxApartment';
 
-const LOGGED_BUTTONS: readonly ActionButton[] = [
-  'a',
-  'b',
-  'x',
-  'y',
-  'lb',
-  'rb',
-  'lt',
-  'rt',
-];
-
 export class GameEngine {
   private static instance: GameEngine | null = null;
   private static rapierInitPromise: Promise<void> | null = null;
+
+  private readonly tuning = TuningManager.getInstance();
+  private unsubscribeTuning: (() => void) | null = null;
+  private onTuningToggle: (() => void) | null = null;
 
   private scene: THREE.Scene | null = null;
   private cameraRig: CameraRig | null = null;
@@ -38,10 +32,12 @@ export class GameEngine {
   private tickCount = 0;
   private sessionId = 0;
   private isRunning = false;
+  private simulationFrozen = false;
 
-  // Temporary debug camera pivot (Q / E) until match camera polish
+  // Temporary sandbox verification state (replaced by Fighter FSM in #28)
   private debugYawBias = 0;
   private readonly heldDebugKeys = new Set<string>();
+  private testBlockAirJumpsUsed = 0;
 
   private constructor() {}
 
@@ -50,6 +46,14 @@ export class GameEngine {
       GameEngine.instance = new GameEngine();
     }
     return GameEngine.instance;
+  }
+
+  public setOnTuningToggle(callback: (() => void) | null): void {
+    this.onTuningToggle = callback;
+  }
+
+  public setSimulationFrozen(frozen: boolean): void {
+    this.simulationFrozen = frozen;
   }
 
   public async init(canvas: HTMLCanvasElement): Promise<void> {
@@ -64,6 +68,8 @@ export class GameEngine {
     if (currentSession !== this.sessionId) {
       return;
     }
+
+    const config = this.tuning.getConfig();
 
     // 1. Three.js Scene & Void Background
     const scene = new THREE.Scene();
@@ -89,27 +95,30 @@ export class GameEngine {
     scene.add(hemiLight);
 
     const overheadLight = new THREE.DirectionalLight(0xfff1dc, 1.4);
-    overheadLight.position.set(2.5, 7, 3.5);
+    overheadLight.position.set(2.5, 9, 3.5);
     overheadLight.castShadow = true;
     overheadLight.shadow.mapSize.set(1024, 1024);
     overheadLight.shadow.camera.near = 1;
-    overheadLight.shadow.camera.far = 20;
+    overheadLight.shadow.camera.far = 24;
     overheadLight.shadow.camera.left = -7;
     overheadLight.shadow.camera.right = 7;
     overheadLight.shadow.camera.top = 7;
     overheadLight.shadow.camera.bottom = -7;
     scene.add(overheadLight);
 
-    // 5. Rapier3D Physics World
-    const world = new RAPIER.World({ x: 0, y: ENGINE_CONFIG.GRAVITY, z: 0 });
+    // 5. Rapier3D Physics World (driven by live TuningManager gravity)
+    const world = new RAPIER.World({ x: 0, y: config.world.gravity, z: 0 });
     world.timestep = ENGINE_CONFIG.FIXED_DT;
     this.world = world;
 
-    // 6. Greybox Windowless Apartment & Physics Verification Props
-    this.apartment = new GreyboxApartment(scene, world);
-    this.spawnGreyboxTestProps(scene, world);
+    // 6. Greybox Loft Apartment (default 6.2m ceiling) & Verification Props
+    this.apartment = new GreyboxApartment(scene, world, config.world.roomHeight);
+    this.spawnGreyboxTestProps(scene, world, config);
 
-    // 7. Listeners & 60Hz Loop
+    // 7. Subscribe to live TuningDeck changes
+    this.unsubscribeTuning = this.tuning.subscribe(this.handleTuningChange);
+
+    // 8. Listeners & 60Hz Loop
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleDebugKeyDown);
     window.addEventListener('keyup', this.handleDebugKeyUp);
@@ -118,11 +127,12 @@ export class GameEngine {
     this.accumulator = 0;
     this.tickCount = 0;
     this.debugYawBias = 0;
+    this.testBlockAirJumpsUsed = 0;
     this.isRunning = true;
     this.rafId = requestAnimationFrame(this.loop);
 
     console.info(
-      `[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz). Wake up a controller or use WASD + Space/J/K/L/U/O/Shift.`
+      `[GameEngine] Initialized (${ENGINE_CONFIG.TICK_RATE}Hz, ${config.world.roomHeight}m loft). Press Tab or Select to open Tuning Deck.`
     );
   }
 
@@ -134,13 +144,48 @@ export class GameEngine {
     return this.tickCount;
   }
 
-  private spawnGreyboxTestProps(scene: THREE.Scene, world: RAPIER.World): void {
+  private handleTuningChange = (config: TuningConfig): void => {
+    if (!this.world || !this.scene) return;
+
+    // Live gravity update
+    this.world.gravity = { x: 0, y: config.world.gravity, z: 0 };
+
+    // Live prop restitution update
+    for (const entity of this.entities.values()) {
+      const count = entity.rigidBody.numColliders();
+      for (let i = 0; i < count; i++) {
+        entity.rigidBody.collider(i).setRestitution(config.world.propRestitution);
+      }
+      entity.rigidBody.wakeUp();
+    }
+
+    // Live loft ceiling height rebuild
+    if (this.apartment && Math.abs(this.apartment.roomHeight - config.world.roomHeight) > 0.01) {
+      this.apartment.dispose(this.scene, this.world);
+      this.apartment = new GreyboxApartment(this.scene, this.world, config.world.roomHeight);
+
+      // Keep entities safely below a lowered ceiling
+      const safeMaxY = config.world.roomHeight - 0.6;
+      for (const entity of this.entities.values()) {
+        const pos = entity.rigidBody.translation();
+        if (pos.y > safeMaxY) {
+          entity.rigidBody.setTranslation({ x: pos.x, y: safeMaxY, z: pos.z }, true);
+        }
+      }
+    }
+  };
+
+  private spawnGreyboxTestProps(
+    scene: THREE.Scene,
+    world: RAPIER.World,
+    config: TuningConfig
+  ): void {
     const dropA = new GreyboxProp(scene, world, {
       id: 'test_prop_1',
       size: [0.7, 0.7, 0.7],
       position: [-2.4, 3.2, -1.2],
       color: 0x4c8bf5,
-      restitution: 0.45,
+      restitution: config.world.propRestitution,
     });
     dropA.rigidBody.setAngvel({ x: 2.5, y: 1.2, z: -1.8 }, true);
     this.addEntity(dropA);
@@ -150,7 +195,7 @@ export class GameEngine {
       size: [0.55, 0.9, 0.55],
       position: [2.4, 2.4, 1.4],
       color: 0xe05252,
-      restitution: 0.35,
+      restitution: config.world.propRestitution,
     });
     dropB.rigidBody.setLinvel({ x: -2.2, y: 0, z: 0.5 }, true);
     this.addEntity(dropB);
@@ -172,15 +217,28 @@ export class GameEngine {
       this.accumulator -= ENGINE_CONFIG.FIXED_DT;
     }
 
-    const alpha = this.accumulator / ENGINE_CONFIG.FIXED_DT;
+    const alpha = this.simulationFrozen ? 1 : this.accumulator / ENGINE_CONFIG.FIXED_DT;
     this.render(alpha, frameTime);
   };
 
   private fixedUpdate(dt: number): void {
     if (!this.world || !this.inputManager) return;
 
-    // 1. Poll 4-player Gamepad / Keyboard inputs
+    // 1. Always poll inputs so Select/Tab can unfreeze or toggle the Tuning Deck
     this.inputManager.poll();
+
+    for (const input of this.inputManager.getAllInputs()) {
+      if (input.connected && input.buttons.select.justPressed) {
+        this.onTuningToggle?.();
+        break;
+      }
+    }
+
+    // 2. Skip physics stepping while Tuning Deck is set to FROZEN
+    if (this.simulationFrozen) {
+      return;
+    }
+
     this.handleInputVerification();
 
     // Temporary debug camera pivot testing (Q / E)
@@ -193,52 +251,57 @@ export class GameEngine {
       this.debugYawBias = Math.min(this.debugYawBias + pivotSpeed * dt, maxYawRad);
     }
 
-    // 2. Capture transforms & step entity logic
+    // 3. Capture transforms & step entity logic
     for (const entity of this.entities.values()) {
       entity.capturePreviousTransform();
       entity.fixedUpdate(dt);
     }
 
-    // 3. Step Rapier physics at 60Hz
+    // 4. Step Rapier physics at 60Hz
     this.world.step();
     this.tickCount += 1;
   }
 
   /**
-   * Temporary #27 verification harness: lets you push the blue block with Stick/WASD,
-   * pop it with A/Space, and inspect frame-exact heldFrames in DevTools Console.
-   * Replaced by Fighter FSM in #28.
+   * Temporary verification harness hooked to live TuningManager parameters
+   * so you can feel Run Speed, Jump Vy, Air Jumps, and Gravity live until #28 Fighter lands.
    */
   private handleInputVerification(): void {
     if (!this.inputManager) return;
 
     const p1 = this.inputManager.getPlayerInput(0);
     const testBlock = this.entities.get('test_prop_1');
+    if (!p1.connected || !testBlock) return;
 
-    if (p1.connected && testBlock) {
-      if (p1.moveX !== 0 || p1.moveZ !== 0) {
-        const vel = testBlock.rigidBody.linvel();
-        testBlock.rigidBody.setLinvel(
-          { x: p1.moveX * 6, y: vel.y, z: p1.moveZ * 6 },
-          true
-        );
-      }
+    const loco = this.tuning.getConfig().locomotion;
+    const pos = testBlock.rigidBody.translation();
+    const isNearFloor = pos.y <= 0.42;
 
-      if (p1.buttons.a.justPressed) {
-        const vel = testBlock.rigidBody.linvel();
-        testBlock.rigidBody.setLinvel({ x: vel.x, y: 9.5, z: vel.z }, true);
-      }
+    if (isNearFloor) {
+      this.testBlockAirJumpsUsed = 0;
     }
 
-    for (const input of this.inputManager.getAllInputs()) {
-      if (!input.connected) continue;
-      for (const btnName of LOGGED_BUTTONS) {
-        const btn = input.buttons[btnName];
-        if (btn.justReleased) {
-          console.info(
-            `[Input P${input.slot + 1} (${input.source})] ${btnName.toUpperCase()} released after ${btn.lastHeldFrames}f`
-          );
+    if (p1.moveX !== 0 || p1.moveZ !== 0) {
+      const vel = testBlock.rigidBody.linvel();
+      testBlock.rigidBody.setLinvel(
+        { x: p1.moveX * loco.runSpeed, y: vel.y, z: p1.moveZ * loco.runSpeed },
+        true
+      );
+    }
+
+    if (p1.buttons.a.justPressed) {
+      const canAirJump =
+        loco.infiniteAirJumps || this.testBlockAirJumpsUsed < loco.maxAirJumps;
+
+      if (isNearFloor || canAirJump) {
+        if (!isNearFloor && !loco.infiniteAirJumps) {
+          this.testBlockAirJumpsUsed += 1;
         }
+        const vel = testBlock.rigidBody.linvel();
+        testBlock.rigidBody.setLinvel(
+          { x: vel.x, y: loco.fullHopVy, z: vel.z },
+          true
+        );
       }
     }
   }
@@ -285,6 +348,11 @@ export class GameEngine {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+
+    if (this.unsubscribeTuning) {
+      this.unsubscribeTuning();
+      this.unsubscribeTuning = null;
     }
 
     window.removeEventListener('resize', this.handleResize);
